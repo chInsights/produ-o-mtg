@@ -98,7 +98,7 @@ document.getElementById('inputSap').addEventListener('change', (e) => {
 });
 
 // =========================================================================
-// 2. CONTROLES DE INTERFACE
+// 2. CONTROLES DE INTERFACE E FILTROS
 // =========================================================================
 const refDateInput = document.getElementById('refDateInput');
 const hojeLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
@@ -118,6 +118,49 @@ function limparBusca() {
   btnClearSearch.style.display = 'none';
   searchInput.focus();
   renderTable();
+}
+
+function atualizarFiltroObs() {
+  const sel = document.getElementById('filterObs');
+  if (sel) {
+    sel.classList.toggle('filter-active', sel.value !== 'TODAS');
+  }
+  renderTable();
+}
+
+function popularOpcoesFiltroObservacao() {
+  const sel = document.getElementById('filterObs');
+  if (!sel) return;
+  const valorAnterior = sel.value || 'TODAS';
+
+  const motivosEmUso = new Set();
+  consolidatedOrders.forEach(o => {
+    if (o.notaPcp) {
+      o.notaPcp.split(' | ').map(s => s.trim()).filter(Boolean).forEach(m => motivosEmUso.add(m));
+    }
+  });
+
+  const ordenados = Array.from(motivosEmUso).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+  let html = `
+    <option value="TODAS">Obs. PCP: Todas</option>
+    <option value="COM_OBS">Com Observação PCP</option>
+    <option value="SEM_OBS">Sem Observação PCP</option>
+  `;
+
+  if (ordenados.length > 0) {
+    html += `<optgroup label="Filtrar por Motivo Específico">`;
+    ordenados.forEach(m => {
+      html += `<option value="MOTIVO::${escapeHtml(m)}">📌 ${escapeHtml(m)}</option>`;
+    });
+    html += `</optgroup>`;
+  }
+
+  sel.innerHTML = html;
+
+  const existe = Array.from(sel.options).some(opt => opt.value === valorAnterior);
+  sel.value = existe ? valorAnterior : 'TODAS';
+  sel.classList.toggle('filter-active', sel.value !== 'TODAS');
 }
 
 document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -473,6 +516,7 @@ async function persistirObservacao(groupKey, textoFinal) {
   const ordObj = consolidatedOrders.find(o => o.groupKey === groupKey);
   if (ordObj) ordObj.notaPcp = textoFinal;
 
+  popularOpcoesFiltroObservacao();
   renderTable();
 
   if (!db) return;
@@ -783,16 +827,27 @@ function processAndRender() {
   document.getElementById('cntSemWo').textContent = consolidatedOrders.filter(o => o.status === 'sem_wo').length;
   document.getElementById('cntEncerrar').textContent = qtdEncerrar;
 
+  popularOpcoesFiltroObservacao();
   renderTable();
 }
 
-function renderTable() {
-  const tbody = document.getElementById('tableBody');
+function getFilteredOrders() {
   const rawQuery = normalizeKey(searchInput.value);
   const terms = rawQuery.split(/[,;]+/).map(t => t.trim()).filter(Boolean);
+  const obsFilter = document.getElementById('filterObs') ? document.getElementById('filterObs').value : 'TODAS';
 
-  const filtered = consolidatedOrders.filter(o => {
+  return consolidatedOrders.filter(o => {
     if (currentTab !== 'todas' && o.status !== currentTab) return false;
+
+    const notaAtual = String(o.notaPcp || '').trim();
+    if (obsFilter === 'COM_OBS' && !notaAtual) return false;
+    if (obsFilter === 'SEM_OBS' && notaAtual) return false;
+    if (obsFilter.startsWith('MOTIVO::')) {
+      const alvo = obsFilter.slice('MOTIVO::'.length);
+      const lista = notaAtual ? notaAtual.split(' | ').map(s => s.trim()) : [];
+      if (!lista.includes(alvo)) return false;
+    }
+
     if (terms.length > 0) {
       const hay = normalizeKey(`${o.wo} ${o.item} ${o.desc} ${o.cliente} ${o.demanda} ${o.notaPcp}`);
       const matched = terms.some(term => hay.includes(term));
@@ -800,6 +855,11 @@ function renderTable() {
     }
     return true;
   });
+}
+
+function renderTable() {
+  const tbody = document.getElementById('tableBody');
+  const filtered = getFilteredOrders();
 
   const counterEl = document.getElementById('searchCounter');
   if (consolidatedOrders.length > 0) {
@@ -808,7 +868,7 @@ function renderTable() {
     const somaHorasPendFiltro = filtered.reduce((acc, o) => acc + o.horasPendentes, 0);
     counterEl.textContent = `${filtered.length} itens (${somaCxFiltro.toLocaleString('pt-BR')} cx • ${Math.round(somaDzFiltro).toLocaleString('pt-BR')} dz • ${somaHorasPendFiltro.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h pend.)`;
 
-    // Atualiza o card de Horas Pendentes dinamicamente conforme a aba/pesquisa ativa
+    // Atualiza o card de Horas Pendentes dinamicamente conforme a aba/pesquisa/observação ativa
     document.getElementById('kpiHorasPendentes').textContent = `${somaHorasPendFiltro.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h`;
     const qtdPendFiltro = filtered.filter(o => o.saldo > 0).length;
     document.getElementById('kpiHorasPendSub').textContent = `${qtdPendFiltro} ordens c/ saldo`;
@@ -896,14 +956,26 @@ function exportarExcel(tipo) {
     return alert('Importe o Plano de Produção e o Relatório SAP antes de exportar.');
   }
 
-  const lista = tipo === 'finalizadas'
-    ? consolidatedOrders.filter(o => o.status === 'encerrar')
-    : consolidatedOrders.filter(o => o.status !== 'encerrar');
+  let lista = [];
+  let nomeAba = '';
+
+  if (tipo === 'todas') {
+    lista = consolidatedOrders;
+    nomeAba = 'Todas_Ordens';
+  } else if (tipo === 'finalizadas') {
+    lista = consolidatedOrders.filter(o => o.status === 'encerrar');
+    nomeAba = 'Ordens_Finalizadas';
+  } else {
+    lista = consolidatedOrders.filter(o => o.status !== 'encerrar');
+    nomeAba = 'Ordens_Pendentes';
+  }
 
   if (lista.length === 0) {
     return alert(tipo === 'finalizadas'
       ? 'Não há ordens finalizadas (100%) para exportar.'
-      : 'Não há ordens pendentes para exportar.');
+      : tipo === 'pendentes'
+        ? 'Não há ordens pendentes para exportar.'
+        : 'Não há ordens carregadas para exportar.');
   }
 
   const labelStatus = {
@@ -938,7 +1010,6 @@ function exportarExcel(tipo) {
 
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
-  const nomeAba = tipo === 'finalizadas' ? 'Ordens_Finalizadas' : 'Ordens_Pendentes';
   XLSX.utils.book_append_sheet(wb, ws, nomeAba);
 
   const dataArquivo = refDateInput.value || new Date().toISOString().split('T')[0];

@@ -266,7 +266,7 @@
 
     .search-box {
       flex: 1;
-      min-width: 280px;
+      min-width: 260px;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -323,6 +323,12 @@
       font-weight: 600;
       outline: none;
       cursor: pointer;
+    }
+
+    .search-actions select.filter-active {
+      background: var(--warning-bg);
+      border-color: var(--warning);
+      color: #92400e;
     }
 
     .search-counter {
@@ -399,6 +405,9 @@
       transition: 0.15s;
       box-shadow: var(--shadow-sm);
     }
+
+    .btn-export-all { background: var(--info-bg); color: #075985; border-color: var(--info-border); }
+    .btn-export-all:hover { background: #e0f2fe; }
 
     .btn-export-pending { background: var(--warning-bg); color: #92400e; border-color: var(--warning-border); }
     .btn-export-pending:hover { background: #fef3c7; }
@@ -721,6 +730,11 @@
     </div>
     <div class="search-actions">
       <span class="search-counter" id="searchCounter"></span>
+      <select id="filterObs" onchange="atualizarFiltroObs()">
+        <option value="TODAS">Obs. PCP: Todas</option>
+        <option value="COM_OBS">Com Observação PCP</option>
+        <option value="SEM_OBS">Sem Observação PCP</option>
+      </select>
       <select id="filterBloco" onchange="processAndRender()">
         <option value="TODOS">Bloco: Plano + Considerar</option>
         <option value="OFICIAL">Apenas Plano Oficial (antes de Considerar)</option>
@@ -746,6 +760,7 @@
 
     <div class="export-group">
       <button class="btn-copy-sap" id="btnCopiarEncerrar" onclick="copiarOrdensEncerrar()">📋 Copiar WOs p/ SAP</button>
+      <button class="btn-export btn-export-all" onclick="exportarExcel('todas')">⬇ Exportar Todas as Ordens</button>
       <button class="btn-export btn-export-pending" onclick="exportarExcel('pendentes')">⬇ Exportar Ordens Pendentes</button>
       <button class="btn-export btn-export-done" onclick="exportarExcel('finalizadas')">⬇ Exportar Ordens Finalizadas</button>
     </div>
