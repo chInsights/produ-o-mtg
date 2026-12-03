@@ -356,6 +356,7 @@
       border: 1px solid var(--border);
       box-shadow: var(--shadow-sm);
       flex-wrap: wrap;
+      align-items: center;
     }
 
     .tab-btn {
@@ -384,6 +385,115 @@
       font-weight: 700;
     }
     .tab-btn.active .tab-count { background: rgba(255, 255, 255, 0.22); color: #fff; }
+
+    /* Campo de busca rápida por Ordem / Artigo ao lado de Ordens para Encerrar */
+    .tab-quick-search {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-subtle);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 5px 10px;
+      margin-left: 4px;
+      transition: 0.15s;
+    }
+    .tab-quick-search:focus-within {
+      border-color: var(--accent);
+      background: #ffffff;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+    }
+    .tab-quick-search input {
+      border: none;
+      background: transparent;
+      font-size: 0.79rem;
+      font-weight: 600;
+      color: var(--text-main);
+      width: 195px;
+      outline: none;
+    }
+    .tab-quick-clear {
+      border: none;
+      background: #e2e8f0;
+      color: #475569;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 0.68rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: none;
+    }
+
+    /* Cartão de Resumo Cronológico por Ordem/Artigo (quando busca na aba ou na barra) */
+    .order-timeline-card {
+      background: var(--bg-card);
+      border: 1.5px solid #bfdbfe;
+      border-radius: 14px;
+      padding: 14px 18px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-sm);
+      display: none;
+    }
+    .order-timeline-card.visible { display: block; }
+    .timeline-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .timeline-title {
+      font-size: 0.86rem;
+      font-weight: 800;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .timeline-stats {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-main);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 8px;
+    }
+    .timeline-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .timeline-chip {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 7px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 135px;
+    }
+    .timeline-chip.past { border-left: 3.5px solid var(--danger); }
+    .timeline-chip.today { border-left: 3.5px solid var(--warning); background: var(--warning-bg); }
+    .timeline-chip.future { border-left: 3.5px solid var(--accent); }
+    .timeline-chip-date {
+      font-size: 0.74rem;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+    .timeline-chip-qty {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .timeline-chip-meta {
+      font-size: 0.69rem;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
 
     .export-group {
       display: flex;
@@ -486,6 +596,30 @@
     .pill-purple { background: var(--purple-bg); color: var(--purple); border: 1px solid var(--purple-border); }
     .pill-mto { background: #f3e8ff; color: #7e22ce; border: 1px solid #e9d5ff; }
     .pill-mts { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+
+    .date-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      font-size: 0.78rem;
+      font-weight: 800;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      color: var(--text-main);
+      white-space: nowrap;
+    }
+    .date-badge.today {
+      background: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: #92400e;
+    }
+    .date-badge.late {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
 
     .progress-bar {
       width: 80px;
@@ -651,7 +785,7 @@
   <header class="topbar">
     <div class="brand">
       <h1>PCP — Controle de Produção <span class="badge-area">MTG FAB.</span></h1>
-      <p>Cruzamento Plano Mensal (MONTAGEM) × Apontamento SAP (COOIS)</p>
+      <p>Cruzamento Plano Mensal (MONTAGEM) × Apontamento SAP (COOIS) — Visão Diária Linha a Linha</p>
     </div>
     <div class="controls-top">
       <div class="cloud-badge" id="cloudBadge">☁️ Verificando nuvem...</div>
@@ -756,14 +890,30 @@
       <button class="tab-btn" data-tab="prazo">🔵 No Prazo <span class="tab-count" id="cntPrazo">0</span></button>
       <button class="tab-btn" data-tab="sem_wo">⚪ Sem Wo / Previsão <span class="tab-count" id="cntSemWo">0</span></button>
       <button class="tab-btn" data-tab="encerrar">🟢 Ordens para Encerrar <span class="tab-count" id="cntEncerrar">0</span></button>
+
+      <!-- Campo rápido de busca por Ordem / Artigo ao lado de Ordens para Encerrar -->
+      <div class="tab-quick-search" title="Digite uma Ordem (Wo) ou Artigo (SKU) para ver o resumo dos dias programados">
+        <span style="font-size: 0.78rem;">🔎</span>
+        <input type="text" id="quickOrderInput" placeholder="Buscar Artigo / Ordem..." />
+        <button type="button" class="tab-quick-clear" id="btnClearQuickOrder" onclick="limparBuscaRapida()">✕</button>
+      </div>
     </div>
 
     <div class="export-group">
       <button class="btn-copy-sap" id="btnCopiarEncerrar" onclick="copiarOrdensEncerrar()">📋 Copiar WOs p/ SAP</button>
-      <button class="btn-export btn-export-all" onclick="exportarExcel('todas')">⬇ Exportar Todas as Ordens</button>
-      <button class="btn-export btn-export-pending" onclick="exportarExcel('pendentes')">⬇ Exportar Ordens Pendentes</button>
-      <button class="btn-export btn-export-done" onclick="exportarExcel('finalizadas')">⬇ Exportar Ordens Finalizadas</button>
+      <button class="btn-export btn-export-all" onclick="exportarExcel('todas')">⬇ Exportar Todas as Linhas</button>
+      <button class="btn-export btn-export-pending" onclick="exportarExcel('pendentes')">⬇ Exportar Pendentes</button>
+      <button class="btn-export btn-export-done" onclick="exportarExcel('finalizadas')">⬇ Exportar Finalizadas</button>
     </div>
+  </section>
+
+  <!-- Cartão Resumido: mostra os dias programados quando você digita uma Ordem ou Artigo -->
+  <section class="order-timeline-card" id="orderTimelineCard">
+    <div class="timeline-header">
+      <div class="timeline-title" id="timelineTitle">📅 Programação por Dia</div>
+      <div class="timeline-stats" id="timelineStats"></div>
+    </div>
+    <div class="timeline-chips" id="timelineChips"></div>
   </section>
 
   <section class="table-wrap">
@@ -771,14 +921,14 @@
       <thead>
         <tr>
           <th>Status</th>
+          <th>Data</th>
           <th>Ordem (Wo)</th>
           <th>Artigo (SKU) / Descrição</th>
           <th>Classe / Bloco</th>
-          <th>Datas Programadas</th>
-          <th>Prog. Plano</th>
+          <th>Prog. Dia</th>
           <th>Qtd Ordem SAP</th>
-          <th>Dúzias Prev.</th>
-          <th>Horas Prog.</th>
+          <th>Dúzias Dia</th>
+          <th>Horas Dia</th>
           <th>Horas Pend.</th>
           <th>Realizado SAP</th>
           <th>Saldo Ordem</th>

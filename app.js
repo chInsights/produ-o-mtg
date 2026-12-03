@@ -107,16 +107,33 @@ refDateInput.addEventListener('change', processAndRender);
 
 const searchInput = document.getElementById('searchInput');
 const btnClearSearch = document.getElementById('btnClearSearch');
+const quickOrderInput = document.getElementById('quickOrderInput');
+const btnClearQuickOrder = document.getElementById('btnClearQuickOrder');
 
 searchInput.addEventListener('input', () => {
   btnClearSearch.style.display = searchInput.value.trim() ? 'inline-block' : 'none';
   renderTable();
 });
 
+if (quickOrderInput) {
+  quickOrderInput.addEventListener('input', () => {
+    btnClearQuickOrder.style.display = quickOrderInput.value.trim() ? 'inline-block' : 'none';
+    renderTable();
+  });
+}
+
 function limparBusca() {
   searchInput.value = '';
   btnClearSearch.style.display = 'none';
   searchInput.focus();
+  renderTable();
+}
+
+function limparBuscaRapida() {
+  if (!quickOrderInput) return;
+  quickOrderInput.value = '';
+  btnClearQuickOrder.style.display = 'none';
+  quickOrderInput.focus();
   renderTable();
 }
 
@@ -234,7 +251,7 @@ function parseNumber(val) {
 }
 
 function normalizeKey(str) {
-  return String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  return String(str || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 }
 
 function escapeHtml(str) {
@@ -283,7 +300,7 @@ function processarArquivoPlano(file) {
         linha: headers.findIndex(h => h === 'linha'),
         data: headers.findIndex(h => h === 'data'),
         wo: headers.findIndex(h => h === 'wo'),
-        cadh: headers.findIndex(h => h === 'cadh' || h.includes('cadh') || h.includes('cadencia')),
+        cadh: headers.findIndex(h => h === 'cadh' || h === 'cx/h' || h.includes('cadh') || h.includes('cadencia')),
         item: headers.findIndex(h => h === 'item'),
         obs: headers.findIndex(h => h.includes('observa')),
         qtd: headers.findIndex(h => h === 'qtd'),
@@ -513,8 +530,9 @@ async function persistirObservacao(groupKey, textoFinal) {
     delete observacoesMap[groupKey];
   }
 
-  const ordObj = consolidatedOrders.find(o => o.groupKey === groupKey);
-  if (ordObj) ordObj.notaPcp = textoFinal;
+  consolidatedOrders.forEach(o => {
+    if (o.groupKey === groupKey) o.notaPcp = textoFinal;
+  });
 
   popularOpcoesFiltroObservacao();
   renderTable();
@@ -661,7 +679,7 @@ async function initCloudSync() {
 }
 
 // =========================================================================
-// 6. MOTOR DE CRUZAMENTO USANDO "QUANTIDADE DA ORDEM (GMEIN)" E HORAS PENDENTES
+// 6. MOTOR DE CRUZAMENTO: UMA LINHA POR DIA/ITEM (SEM AGRUPAR OS DIAS)
 // =========================================================================
 function processAndRender() {
   if (rawPlanoRows.length === 0) return;
@@ -676,47 +694,83 @@ function processAndRender() {
     return true;
   });
 
-  const grouped = new Map();
-
-  filteredRows.forEach((row) => {
-    const groupKey = row.wo ? `WO_${row.wo}` : `SEM_WO_${row.item}_${row.dataIso}_${row.rowIndex}`;
-
-    if (!grouped.has(groupKey)) {
-      grouped.set(groupKey, {
-        groupKey,
-        wo: row.wo || '',
-        hasWo: Boolean(row.wo),
-        bloco: row.bloco,
-        item: row.item,
-        classe: row.classe,
-        obs: row.obs,
-        cliente: row.cliente,
-        demanda: row.demanda,
+  // 1) Calcula totais por Wo apenas para apurar o status geral da Ordem no SAP e horas pendentes
+  const woSummary = new Map();
+  filteredRows.forEach(row => {
+    if (!row.wo) return;
+    if (!woSummary.has(row.wo)) {
+      woSummary.set(row.wo, {
+        progTotalWo: 0,
+        progAteDataWo: 0,
+        horasTotalWo: 0,
         cadh: row.cadh || 0,
-        datas: [],
-        progTotal: 0,
-        progAteData: 0,
-        duziasTotal: 0,
-        duziasAteData: 0,
-        horasTotal: 0,
-        horasAteData: 0
+        datas: []
       });
     }
-
-    const entry = grouped.get(groupKey);
-    entry.progTotal += row.qtd;
-    entry.duziasTotal += row.duzias;
-    entry.horasTotal += row.horas;
-    if (!entry.cadh && row.cadh > 0) entry.cadh = row.cadh;
-
+    const s = woSummary.get(row.wo);
+    s.progTotalWo += row.qtd;
+    s.horasTotalWo += row.horas;
+    if (!s.cadh && row.cadh > 0) s.cadh = row.cadh;
     if (row.dataIso !== 'SEM_DATA' && row.dataIso <= refDate) {
-      entry.progAteData += row.qtd;
-      entry.duziasAteData += row.duzias;
-      entry.horasAteData += row.horas;
+      s.progAteDataWo += row.qtd;
     }
-    entry.datas.push({ dataIso: row.dataIso, qtd: row.qtd });
+    s.datas.push(row.dataIso);
   });
 
+  const woComputed = new Map();
+  let deficitAtraso = 0;
+  let totalHorasPendentes = 0;
+
+  woSummary.forEach((s, wo) => {
+    const validDates = s.datas.filter(d => d !== 'SEM_DATA').sort();
+    const primeiraData = validDates.length > 0 ? validDates[0] : '9999-12-31';
+    const ultimaData = validDates.length > 0 ? validDates[validDates.length - 1] : '9999-12-31';
+
+    const sapInfo = sapMap.get(wo) || null;
+    const realizado = sapInfo ? sapInfo.qtdBoa : 0;
+    const qtdOrdemAlvo = (sapInfo && sapInfo.qtdOrdemSap > 0) ? sapInfo.qtdOrdemSap : s.progTotalWo;
+    const hasSapOrder = Boolean(sapInfo && sapInfo.qtdOrdemSap > 0);
+    const saldo = Math.max(0, qtdOrdemAlvo - realizado);
+    const pct = qtdOrdemAlvo > 0 ? Math.min(100, Math.round((realizado / qtdOrdemAlvo) * 100)) : 0;
+
+    const cadhEfetiva = s.cadh > 0
+      ? s.cadh
+      : (s.horasTotalWo > 0 ? (s.progTotalWo / s.horasTotalWo) : 0);
+
+    const horasPendentes = (saldo > 0 && cadhEfetiva > 0) ? (saldo / cadhEfetiva) : 0;
+    totalHorasPendentes += horasPendentes;
+
+    const jaRealizadoAntesDoPlano = Math.max(0, qtdOrdemAlvo - s.progTotalWo);
+    const metaAcumuladaAteData = jaRealizadoAntesDoPlano + s.progAteDataWo;
+
+    let statusWo = 'prazo';
+    if (realizado >= qtdOrdemAlvo && qtdOrdemAlvo > 0) {
+      statusWo = 'encerrar';
+    } else if (realizado < metaAcumuladaAteData && ultimaData < refDate) {
+      statusWo = 'atrasadas';
+      deficitAtraso += (metaAcumuladaAteData - realizado);
+    } else if (realizado < metaAcumuladaAteData && primeiraData <= refDate) {
+      statusWo = primeiraData < refDate ? 'atrasadas' : 'atencao';
+      if (statusWo === 'atrasadas') deficitAtraso += (metaAcumuladaAteData - realizado);
+    } else if (validDates.includes(refDate)) {
+      statusWo = 'atencao';
+    }
+
+    woComputed.set(wo, {
+      sapInfo,
+      realizado,
+      qtdOrdemAlvo,
+      hasSapOrder,
+      saldo,
+      pct,
+      cadhEfetiva,
+      horasPendentes,
+      statusWo,
+      progTotalWo: s.progTotalWo
+    });
+  });
+
+  // 2) Gera UMA linha na tabela para cada linha programada por dia/item (sem agrupar dias)
   consolidatedOrders = [];
   let totalProgAteHoje = 0;
   let totalProgPlano = 0;
@@ -724,65 +778,72 @@ function processAndRender() {
   let totalDuziasPlano = 0;
   let totalHorasAteHoje = 0;
   let totalHorasPlano = 0;
-  let totalHorasPendentes = 0;
-  let totalRealizado = 0;
-  let deficitAtraso = 0;
 
-  grouped.forEach(ord => {
-    ord.datas.sort((a, b) => a.dataIso.localeCompare(b.dataIso));
-    const sapInfo = ord.hasWo ? sapMap.get(ord.wo) : null;
-    const realizado = sapInfo ? sapInfo.qtdBoa : 0;
+  filteredRows.forEach((row, idx) => {
+    const hasWo = Boolean(row.wo);
+    const groupKey = hasWo ? `WO_${row.wo}` : `SEM_WO_${row.item}_${row.dataIso}_${row.rowIndex}`;
+    const info = hasWo ? woComputed.get(row.wo) : null;
 
-    const qtdOrdemAlvo = (sapInfo && sapInfo.qtdOrdemSap > 0) ? sapInfo.qtdOrdemSap : ord.progTotal;
-    const hasSapOrder = Boolean(sapInfo && sapInfo.qtdOrdemSap > 0);
+    const realizado = info ? info.realizado : 0;
+    const qtdOrdemAlvo = info ? info.qtdOrdemAlvo : row.qtd;
+    const hasSapOrder = info ? info.hasSapOrder : false;
+    const saldo = info ? info.saldo : row.qtd;
+    const pct = info ? info.pct : 0;
+    const cadhEfetiva = info
+      ? info.cadhEfetiva
+      : (row.cadh > 0 ? row.cadh : (row.horas > 0 ? row.qtd / row.horas : 0));
 
-    const desc = (sapInfo && sapInfo.desc) ? sapInfo.desc : (ord.obs || ord.demanda || 'Sem descrição SAP');
-    const saldo = Math.max(0, qtdOrdemAlvo - realizado);
-    const pct = qtdOrdemAlvo > 0 ? Math.min(100, Math.round((realizado / qtdOrdemAlvo) * 100)) : 0;
-
-    // Cadência efetiva: usa a coluna Cadh do Excel ou deduz de (progTotal / horasTotal)
-    const cadhEfetiva = ord.cadh > 0
-      ? ord.cadh
-      : (ord.horasTotal > 0 ? (ord.progTotal / ord.horasTotal) : 0);
-
-    // Fórmula equivalente a =SEERRO(Saldo / Cadh; 0)
-    const horasPendentes = (saldo > 0 && cadhEfetiva > 0) ? (saldo / cadhEfetiva) : 0;
-
-    const jaRealizadoAntesDoPlano = Math.max(0, qtdOrdemAlvo - ord.progTotal);
-    const metaAcumuladaAteData = jaRealizadoAntesDoPlano + ord.progAteData;
+    // Horas pendentes proporcionais ao peso daquele dia dentro da Wo (para somar correto nos filtros)
+    const proporcaoDia = (info && info.progTotalWo > 0) ? (row.qtd / info.progTotalWo) : 1;
+    const horasPendentesDia = info ? (info.horasPendentes * proporcaoDia) : ((saldo > 0 && cadhEfetiva > 0) ? saldo / cadhEfetiva : 0);
 
     let status = 'prazo';
-    const datasValidas = ord.datas.filter(d => d.dataIso !== 'SEM_DATA');
-    const primeiraData = datasValidas.length > 0 ? datasValidas[0].dataIso : '9999-12-31';
-    const ultimaData = datasValidas.length > 0 ? datasValidas[datasValidas.length - 1].dataIso : '9999-12-31';
-
-    if (!ord.hasWo) {
+    if (!hasWo) {
       status = 'sem_wo';
-    } else if (realizado >= qtdOrdemAlvo && qtdOrdemAlvo > 0) {
+    } else if (info.statusWo === 'encerrar') {
       status = 'encerrar';
-    } else if (realizado < metaAcumuladaAteData && ultimaData < refDate) {
+    } else if (row.dataIso !== 'SEM_DATA' && row.dataIso < refDate && info.statusWo === 'atrasadas') {
       status = 'atrasadas';
-      deficitAtraso += (metaAcumuladaAteData - realizado);
-    } else if (realizado < metaAcumuladaAteData && primeiraData <= refDate) {
-      status = primeiraData < refDate ? 'atrasadas' : 'atencao';
-      if (status === 'atrasadas') deficitAtraso += (metaAcumuladaAteData - realizado);
-    } else if (datasValidas.some(d => d.dataIso === refDate)) {
+    } else if (row.dataIso === refDate) {
       status = 'atencao';
+    } else if (info.statusWo === 'atrasadas' && row.dataIso <= refDate) {
+      status = 'atrasadas';
+    } else {
+      status = 'prazo';
     }
 
-    totalProgAteHoje += ord.progAteData;
-    totalProgPlano += ord.progTotal;
-    totalDuziasAteHoje += ord.duziasAteData;
-    totalDuziasPlano += ord.duziasTotal;
-    totalHorasAteHoje += ord.horasAteData;
-    totalHorasPlano += ord.horasTotal;
-    totalHorasPendentes += horasPendentes;
-    totalRealizado += realizado;
+    const desc = (info && info.sapInfo && info.sapInfo.desc)
+      ? info.sapInfo.desc
+      : (row.obs || row.demanda || 'Sem descrição SAP');
+
+    totalProgPlano += row.qtd;
+    totalDuziasPlano += row.duzias;
+    totalHorasPlano += row.horas;
+
+    if (row.dataIso !== 'SEM_DATA' && row.dataIso <= refDate) {
+      totalProgAteHoje += row.qtd;
+      totalDuziasAteHoje += row.duzias;
+      totalHorasAteHoje += row.horas;
+    }
 
     consolidatedOrders.push({
-      ...ord,
+      lineId: `LINE_${row.rowIndex}_${idx}`,
+      groupKey,
+      wo: row.wo || '',
+      hasWo,
+      bloco: row.bloco,
+      item: row.item,
+      classe: row.classe,
+      obs: row.obs,
+      cliente: row.cliente,
+      demanda: row.demanda,
+      dataIso: row.dataIso,
+      progDia: row.qtd,
+      duziasDia: row.duzias,
+      horasDia: row.horas,
       cadhEfetiva,
-      horasPendentes,
+      horasPendentes: horasPendentesDia,
+      horasPendentesWo: info ? info.horasPendentes : horasPendentesDia,
       qtdOrdemAlvo,
       hasSapOrder,
       desc,
@@ -790,12 +851,22 @@ function processAndRender() {
       saldo,
       pct,
       status,
-      notaPcp: observacoesMap[ord.groupKey] || ''
+      notaPcp: observacoesMap[groupKey] || ''
     });
   });
 
-  const pesoStatus = { atrasadas: 1, atencao: 2, prazo: 3, sem_wo: 4, encerrar: 5 };
-  consolidatedOrders.sort((a, b) => pesoStatus[a.status] - pesoStatus[b.status] || a.datas[0].dataIso.localeCompare(b.datas[0].dataIso));
+  // Ordena cronologicamente por Data e depois por Ordem (Wo)
+  consolidatedOrders.sort((a, b) =>
+    a.dataIso.localeCompare(b.dataIso) ||
+    a.wo.localeCompare(b.wo) ||
+    a.item.localeCompare(b.item)
+  );
+
+  // Soma do realizado SAP único por Wo (sem duplicar quando a Wo aparece em vários dias)
+  let totalRealizadoUnico = 0;
+  woComputed.forEach(info => {
+    totalRealizadoUnico += info.realizado;
+  });
 
   document.getElementById('kpiProgTotal').textContent = `${totalProgPlano.toLocaleString('pt-BR')} cx`;
   document.getElementById('kpiProgAteHoje').textContent = `Até Data Base: ${totalProgAteHoje.toLocaleString('pt-BR')} cx`;
@@ -807,33 +878,39 @@ function processAndRender() {
   document.getElementById('kpiHorasAteHoje').textContent = `Até Data Base: ${totalHorasAteHoje.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h`;
 
   document.getElementById('kpiHorasPendentes').textContent = `${totalHorasPendentes.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h`;
-  const ordensComSaldo = consolidatedOrders.filter(o => o.saldo > 0).length;
+  const ordensComSaldo = Array.from(woComputed.values()).filter(v => v.saldo > 0).length;
   document.getElementById('kpiHorasPendSub').textContent = `${ordensComSaldo} ordens c/ saldo`;
 
-  document.getElementById('kpiRealizado').textContent = `${totalRealizado.toLocaleString('pt-BR')} cx`;
-  const aderencia = totalProgAteHoje > 0 ? Math.round((totalRealizado / totalProgAteHoje) * 100) : 0;
+  document.getElementById('kpiRealizado').textContent = `${totalRealizadoUnico.toLocaleString('pt-BR')} cx`;
+  const aderencia = totalProgAteHoje > 0 ? Math.round((totalRealizadoUnico / totalProgAteHoje) * 100) : 0;
   document.getElementById('kpiAderencia').textContent = `Relação vs Prog.: ${aderencia}%`;
 
-  const qtdAtrasadas = consolidatedOrders.filter(o => o.status === 'atrasadas').length;
-  const qtdEncerrar = consolidatedOrders.filter(o => o.status === 'encerrar').length;
-  document.getElementById('kpiAtrasadas').textContent = qtdAtrasadas;
+  const wosAtrasadas = new Set(consolidatedOrders.filter(o => o.status === 'atrasadas' && o.hasWo).map(o => o.wo)).size;
+  const wosEncerrar = new Set(consolidatedOrders.filter(o => o.status === 'encerrar' && o.hasWo).map(o => o.wo).map(String)).size;
+  document.getElementById('kpiAtrasadas').textContent = wosAtrasadas;
   document.getElementById('kpiSaldoAtraso').textContent = `Déficit: ${deficitAtraso.toLocaleString('pt-BR')} cx`;
-  document.getElementById('kpiEncerrar').textContent = qtdEncerrar;
+  document.getElementById('kpiEncerrar').textContent = wosEncerrar;
 
   document.getElementById('cntTodas').textContent = consolidatedOrders.length;
-  document.getElementById('cntAtrasadas').textContent = qtdAtrasadas;
+  document.getElementById('cntAtrasadas').textContent = consolidatedOrders.filter(o => o.status === 'atrasadas').length;
   document.getElementById('cntAtencao').textContent = consolidatedOrders.filter(o => o.status === 'atencao').length;
   document.getElementById('cntPrazo').textContent = consolidatedOrders.filter(o => o.status === 'prazo').length;
   document.getElementById('cntSemWo').textContent = consolidatedOrders.filter(o => o.status === 'sem_wo').length;
-  document.getElementById('cntEncerrar').textContent = qtdEncerrar;
+  document.getElementById('cntEncerrar').textContent = consolidatedOrders.filter(o => o.status === 'encerrar').length;
 
   popularOpcoesFiltroObservacao();
   renderTable();
 }
 
+function getCombinedSearchTerms() {
+  const q1 = normalizeKey(searchInput.value);
+  const q2 = quickOrderInput ? normalizeKey(quickOrderInput.value) : '';
+  const combined = [q1, q2].filter(Boolean).join(',');
+  return combined.split(/[,;]+/).map(t => t.trim()).filter(Boolean);
+}
+
 function getFilteredOrders() {
-  const rawQuery = normalizeKey(searchInput.value);
-  const terms = rawQuery.split(/[,;]+/).map(t => t.trim()).filter(Boolean);
+  const terms = getCombinedSearchTerms();
   const obsFilter = document.getElementById('filterObs') ? document.getElementById('filterObs').value : 'TODAS';
 
   return consolidatedOrders.filter(o => {
@@ -849,7 +926,7 @@ function getFilteredOrders() {
     }
 
     if (terms.length > 0) {
-      const hay = normalizeKey(`${o.wo} ${o.item} ${o.desc} ${o.cliente} ${o.demanda} ${o.notaPcp}`);
+      const hay = normalizeKey(`${o.wo} ${o.item} ${o.desc} ${o.cliente} ${o.demanda} ${o.notaPcp} ${formatDateBR(o.dataIso)}`);
       const matched = terms.some(term => hay.includes(term));
       if (!matched) return false;
     }
@@ -857,21 +934,95 @@ function getFilteredOrders() {
   });
 }
 
+function renderOrderTimelineSummary(filtered) {
+  const card = document.getElementById('orderTimelineCard');
+  const titleEl = document.getElementById('timelineTitle');
+  const statsEl = document.getElementById('timelineStats');
+  const chipsEl = document.getElementById('timelineChips');
+
+  const terms = getCombinedSearchTerms();
+  if (terms.length === 0 || filtered.length === 0) {
+    card.classList.remove('visible');
+    return;
+  }
+
+  const refDate = refDateInput.value;
+  const wosEncontradas = Array.from(new Set(filtered.filter(o => o.hasWo).map(o => o.wo)));
+  const itensEncontrados = Array.from(new Set(filtered.map(o => o.item)));
+
+  const totalCx = filtered.reduce((s, o) => s + o.progDia, 0);
+  const totalDz = filtered.reduce((s, o) => s + o.duziasDia, 0);
+  const totalHoras = filtered.reduce((s, o) => s + o.horasDia, 0);
+
+  let sapResumo = '';
+  if (wosEncontradas.length === 1) {
+    const sample = filtered.find(o => o.wo === wosEncontradas[0]);
+    if (sample) {
+      sapResumo = ` • Realizado SAP: ${sample.realizado.toLocaleString('pt-BR')} / ${sample.qtdOrdemAlvo.toLocaleString('pt-BR')} cx (${sample.pct}%)`;
+    }
+  }
+
+  const cabecalhoAlvo = wosEncontradas.length === 1
+    ? `Ordem ${wosEncontradas[0]} (${itensEncontrados[0] || ''})`
+    : itensEncontrados.length === 1
+      ? `Artigo ${itensEncontrados[0]}`
+      : `Busca: "${terms.join(', ')}" (${filtered.length} lançamentos)`;
+
+  titleEl.textContent = `📅 Dias Programados — ${cabecalhoAlvo}`;
+  statsEl.textContent = `Total: ${totalCx.toLocaleString('pt-BR')} cx • ${Math.round(totalDz).toLocaleString('pt-BR')} dz • ${totalHoras.toFixed(2)} h${sapResumo}`;
+
+  // Agrupa os lançamentos filtrados por data para exibir os cartões de dias de forma limpa
+  const byDate = new Map();
+  filtered.forEach(o => {
+    if (!byDate.has(o.dataIso)) {
+      byDate.set(o.dataIso, { dataIso: o.dataIso, cx: 0, dz: 0, horas: 0, linhas: 0 });
+    }
+    const b = byDate.get(o.dataIso);
+    b.cx += o.progDia;
+    b.dz += o.duziasDia;
+    b.horas += o.horasDia;
+    b.linhas += 1;
+  });
+
+  const diasOrdenados = Array.from(byDate.values()).sort((a, b) => a.dataIso.localeCompare(b.dataIso));
+
+  chipsEl.innerHTML = diasOrdenados.map(d => {
+    const cls = d.dataIso === 'SEM_DATA'
+      ? ''
+      : d.dataIso < refDate
+        ? 'past'
+        : d.dataIso === refDate
+          ? 'today'
+          : 'future';
+    return `
+      <div class="timeline-chip ${cls}">
+        <div class="timeline-chip-date">${formatDateBR(d.dataIso)} ${d.dataIso === refDate ? '(Hoje)' : ''}</div>
+        <div class="timeline-chip-qty">${d.cx.toLocaleString('pt-BR')} cx</div>
+        <div class="timeline-chip-meta">${Math.round(d.dz).toLocaleString('pt-BR')} dz • ${d.horas.toFixed(2)} h</div>
+      </div>
+    `;
+  }).join('');
+
+  card.classList.add('visible');
+}
+
 function renderTable() {
   const tbody = document.getElementById('tableBody');
   const filtered = getFilteredOrders();
+  const refDate = refDateInput.value;
+
+  renderOrderTimelineSummary(filtered);
 
   const counterEl = document.getElementById('searchCounter');
   if (consolidatedOrders.length > 0) {
-    const somaCxFiltro = filtered.reduce((acc, o) => acc + o.progTotal, 0);
-    const somaDzFiltro = filtered.reduce((acc, o) => acc + o.duziasTotal, 0);
+    const somaCxFiltro = filtered.reduce((acc, o) => acc + o.progDia, 0);
+    const somaDzFiltro = filtered.reduce((acc, o) => acc + o.duziasDia, 0);
     const somaHorasPendFiltro = filtered.reduce((acc, o) => acc + o.horasPendentes, 0);
-    counterEl.textContent = `${filtered.length} itens (${somaCxFiltro.toLocaleString('pt-BR')} cx • ${Math.round(somaDzFiltro).toLocaleString('pt-BR')} dz • ${somaHorasPendFiltro.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h pend.)`;
+    counterEl.textContent = `${filtered.length} linhas (${somaCxFiltro.toLocaleString('pt-BR')} cx • ${Math.round(somaDzFiltro).toLocaleString('pt-BR')} dz • ${somaHorasPendFiltro.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h pend.)`;
 
-    // Atualiza o card de Horas Pendentes dinamicamente conforme a aba/pesquisa/observação ativa
     document.getElementById('kpiHorasPendentes').textContent = `${somaHorasPendFiltro.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h`;
-    const qtdPendFiltro = filtered.filter(o => o.saldo > 0).length;
-    document.getElementById('kpiHorasPendSub').textContent = `${qtdPendFiltro} ordens c/ saldo`;
+    const wosPendFiltro = new Set(filtered.filter(o => o.saldo > 0).map(o => o.groupKey)).size;
+    document.getElementById('kpiHorasPendSub').textContent = `${wosPendFiltro} ordens c/ saldo`;
   } else {
     counterEl.textContent = '';
   }
@@ -890,16 +1041,21 @@ function renderTable() {
       encerrar: `<span class="pill pill-success">🟢 Encerrar (100%)</span>`
     };
     const barColor = o.status === 'encerrar' ? 'var(--success)' : o.status === 'atrasadas' ? 'var(--danger)' : 'var(--accent)';
-    const datasStr = o.datas.map(d => `${formatDateBR(d.dataIso)} (${d.qtd.toLocaleString('pt-BR')})`).join(' • ');
+
+    const dateClass = o.dataIso === refDate
+      ? 'today'
+      : (o.dataIso !== 'SEM_DATA' && o.dataIso < refDate && o.status === 'atrasadas')
+        ? 'late'
+        : '';
+
     const classBadge = o.classe.includes('MTO') ? `<span class="pill pill-mto">MTO</span>` : `<span class="pill pill-mts">MTS</span>`;
     const blocoBadge = o.bloco === 'CONSIDERAR' ? `<span class="pill pill-purple" style="margin-top:3px;">Considerar</span>` : '';
 
-    const diffOrdemPlano = o.hasSapOrder && o.qtdOrdemAlvo !== o.progTotal;
     const sapOrdemCol = o.hasSapOrder
-      ? `<span class="mono" style="${diffOrdemPlano ? 'color:var(--warning); font-weight:800;' : ''}">${o.qtdOrdemAlvo.toLocaleString('pt-BR')}</span>`
+      ? `<span class="mono">${o.qtdOrdemAlvo.toLocaleString('pt-BR')}</span>`
       : `<span style="color:var(--text-muted); font-size:0.76rem;">—</span>`;
 
-    const horasPendStyle = o.horasPendentes > 0 ? 'color:var(--warning); font-weight:800;' : 'color:var(--success);';
+    const horasPendStyle = o.horasPendentesWo > 0 ? 'color:var(--warning); font-weight:800;' : 'color:var(--success);';
     const cadhTooltip = o.cadhEfetiva > 0 ? `title="Cadh: ${Math.round(o.cadhEfetiva)} cx/h"` : '';
 
     const listaMotivos = o.notaPcp ? o.notaPcp.split(' | ').map(s => s.trim()).filter(Boolean) : [];
@@ -911,6 +1067,7 @@ function renderTable() {
     return `
       <tr>
         <td>${badgeMap[o.status]}</td>
+        <td><span class="date-badge ${dateClass}">📅 ${formatDateBR(o.dataIso)}</span></td>
         <td class="mono">${o.hasWo ? o.wo : '<span style="color:var(--text-muted); font-weight:500;">—</span>'}</td>
         <td>
           <div style="font-weight:700; color:var(--text-main);">${o.item}</div>
@@ -921,12 +1078,11 @@ function renderTable() {
           <div>${classBadge}</div>
           ${blocoBadge}
         </td>
-        <td style="font-size:0.77rem; color:var(--text-muted); max-width:200px;">${datasStr}</td>
-        <td class="mono">${o.progTotal.toLocaleString('pt-BR')}</td>
+        <td class="mono" style="font-weight:800; color:var(--text-main);">${o.progDia.toLocaleString('pt-BR')}</td>
         <td>${sapOrdemCol}</td>
-        <td class="mono" style="color:var(--purple);">${Math.round(o.duziasTotal).toLocaleString('pt-BR')}</td>
-        <td class="mono">${o.horasTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h</td>
-        <td class="mono" style="${horasPendStyle}" ${cadhTooltip}>${o.horasPendentes.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h</td>
+        <td class="mono" style="color:var(--purple);">${Math.round(o.duziasDia).toLocaleString('pt-BR')}</td>
+        <td class="mono">${o.horasDia.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h</td>
+        <td class="mono" style="${horasPendStyle}" ${cadhTooltip}>${o.horasPendentesWo.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h</td>
         <td class="mono" style="color:var(--info);">${o.realizado.toLocaleString('pt-BR')}</td>
         <td class="mono" style="color:${o.saldo > 0 ? 'var(--danger)' : 'var(--success)'};">${o.saldo.toLocaleString('pt-BR')}</td>
         <td>
@@ -945,9 +1101,9 @@ function renderTable() {
 }
 
 function copiarOrdensEncerrar() {
-  const lista = consolidatedOrders.filter(o => o.status === 'encerrar' && o.hasWo).map(o => o.wo).join('\n');
-  if (!lista) return alert('Não há ordens 100% concluídas para copiar.');
-  navigator.clipboard.writeText(lista);
+  const wosUnicas = Array.from(new Set(consolidatedOrders.filter(o => o.status === 'encerrar' && o.hasWo).map(o => o.wo)));
+  if (wosUnicas.length === 0) return alert('Não há ordens 100% concluídas para copiar.');
+  navigator.clipboard.writeText(wosUnicas.join('\n'));
   alert('Lista de ordens (Wo) copiada! Cole direto na seleção múltipla da COOIS no SAP.');
 }
 
@@ -961,7 +1117,7 @@ function exportarExcel(tipo) {
 
   if (tipo === 'todas') {
     lista = consolidatedOrders;
-    nomeAba = 'Todas_Ordens';
+    nomeAba = 'Todas_Linhas_Diarias';
   } else if (tipo === 'finalizadas') {
     lista = consolidatedOrders.filter(o => o.status === 'encerrar');
     nomeAba = 'Ordens_Finalizadas';
@@ -975,7 +1131,7 @@ function exportarExcel(tipo) {
       ? 'Não há ordens finalizadas (100%) para exportar.'
       : tipo === 'pendentes'
         ? 'Não há ordens pendentes para exportar.'
-        : 'Não há ordens carregadas para exportar.');
+        : 'Não há linhas carregadas para exportar.');
   }
 
   const labelStatus = {
@@ -988,6 +1144,7 @@ function exportarExcel(tipo) {
 
   const rows = lista.map(o => ({
     'Status': labelStatus[o.status],
+    'Data Programada': formatDateBR(o.dataIso),
     'Bloco': o.bloco,
     'Ordem (Wo)': o.wo || 'Sem Wo',
     'Artigo (SKU)': o.item,
@@ -995,13 +1152,12 @@ function exportarExcel(tipo) {
     'Classe': o.classe,
     'Demanda': o.demanda || '-',
     'Cliente / Solicitante': o.cliente || '-',
-    'Datas Programadas': o.datas.map(d => `${formatDateBR(d.dataIso)} (${d.qtd})`).join(' | '),
-    'Programado no Plano (Cx)': o.progTotal,
+    'Programado no Dia (Cx)': o.progDia,
     'Quantidade da Ordem SAP (GMEIN)': o.qtdOrdemAlvo,
     'Cadh (Cx/h)': Math.round(o.cadhEfetiva),
-    'Dúzias Previstas': Math.round(o.duziasTotal),
-    'Horas Programadas': Number(o.horasTotal.toFixed(2)),
-    'Horas Pendentes': Number(o.horasPendentes.toFixed(2)),
+    'Dúzias no Dia': Math.round(o.duziasDia),
+    'Horas no Dia': Number(o.horasDia.toFixed(2)),
+    'Horas Pendentes Ordem': Number(o.horasPendentesWo.toFixed(2)),
     'Realizado SAP (GMEIN)': o.realizado,
     'Saldo Pendente Ordem (Cx)': o.saldo,
     '% Concluído Ordem': `${o.pct}%`,
