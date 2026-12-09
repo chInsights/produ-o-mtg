@@ -865,9 +865,9 @@
     <div class="search-actions">
       <span class="search-counter" id="searchCounter"></span>
       <select id="filterObs" onchange="atualizarFiltroObs()">
-        <option value="TODAS">Obs. PCP: Todas</option>
-        <option value="COM_OBS">Com Observação PCP</option>
-        <option value="SEM_OBS">Sem Observação PCP</option>
+        <option value="TODAS">Obs. Montagem: Todas</option>
+        <option value="COM_OBS">Com Observação Montagem</option>
+        <option value="SEM_OBS">Sem Observação Montagem</option>
       </select>
       <select id="filterBloco" onchange="processAndRender()">
         <option value="TODOS">Bloco: Plano + Considerar</option>
@@ -933,7 +933,7 @@
           <th>Realizado SAP</th>
           <th>Saldo Ordem</th>
           <th>% Ordem</th>
-          <th>Observação PCP</th>
+          <th>Observação Montagem</th>
         </tr>
       </thead>
       <tbody id="tableBody">
@@ -949,7 +949,7 @@
   <!-- Menu suspenso flutuante único para seleção múltipla de motivos -->
   <div class="motivo-popover" id="motivoPopover">
     <div class="motivo-popover-header">
-      <span id="motivoPopoverTitle">Motivos PCP</span>
+      <span id="motivoPopoverTitle">Motivos Montagem</span>
       <span style="cursor:pointer; color:var(--text-muted);" onclick="fecharMenuMotivos()">✕</span>
     </div>
     <div class="motivo-list" id="motivoOptionsList"></div>
