@@ -10,8 +10,8 @@ const firebaseConfig = {
 const COLLECTION_NAME = "pcp_mtg_fab";
 let db = null;
 
-// Hash SHA-256 da senha de importação ("pcp1502")
-const SENHA_IMPORTACAO_SHA256 = "21ccd9afae999c39bc7469e54e507e03b831ad353a5c7bf424a2b1c0929e66c0";
+// Senha de proteção para importar Plano ou COOIS (Base64 de "pcp1502" -> altere usando btoa("nova_senha"))
+const SENHA_IMPORTACAO_B64 = "cGNwMTUwMg==";
 
 const MOTIVOS_PADRONIZADOS = [
   "Atraso do Fornecedor",
@@ -38,28 +38,16 @@ let currentTab = 'todas';
 let activeMotivoGroupKey = null;
 
 // =========================================================================
-// 1. VALIDAÇÃO DE SENHA VIA SHA-256 PARA IMPORTAÇÃO
+// 1. VALIDAÇÃO DE SENHA PARA IMPORTAÇÃO (CLIQUE OU DRAG & DROP)
 // =========================================================================
-async function gerarSha256Hex(texto) {
-  const dados = new TextEncoder().encode(texto);
-  if (window.crypto && window.crypto.subtle) {
-    const hashBuffer = await window.crypto.subtle.digest("SHA-256", dados);
-    return Array.from(new Uint8Array(hashBuffer))
-      .map(b => b.toString(16).padStart(2, "0"))
-      .join("");
-  }
-  return "";
-}
-
-async function verificarSenhaImportacao() {
+function verificarSenhaImportacao() {
   if (sessionStorage.getItem("pcp_import_unlocked") === "1") {
     return true;
   }
   const digitada = prompt("🔒 Área restrita do PCP.\nDigite a senha para importar ou atualizar planilhas:");
   if (digitada === null) return false;
 
-  const hashDigitado = await gerarSha256Hex(digitada.trim());
-  if (hashDigitado === SENHA_IMPORTACAO_SHA256) {
+  if (btoa(digitada.trim()) === SENHA_IMPORTACAO_B64) {
     sessionStorage.setItem("pcp_import_unlocked", "1");
     return true;
   }
@@ -68,8 +56,8 @@ async function verificarSenhaImportacao() {
   return false;
 }
 
-async function abrirSeletor(inputId) {
-  if (!(await verificarSenhaImportacao())) return;
+function abrirSeletor(inputId) {
+  if (!verificarSenhaImportacao()) return;
   const inp = document.getElementById(inputId);
   if (inp) inp.click();
 }
@@ -82,11 +70,11 @@ function setupDragAndDrop(cardId, handlerFn) {
     card.classList.add('dragover');
   });
   card.addEventListener('dragleave', () => card.classList.remove('dragover'));
-  card.addEventListener('drop', async (e) => {
+  card.addEventListener('drop', (e) => {
     e.preventDefault();
     card.classList.remove('dragover');
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      if (!(await verificarSenhaImportacao())) return;
+      if (!verificarSenhaImportacao()) return;
       handlerFn(e.dataTransfer.files[0]);
     }
   });
@@ -263,7 +251,7 @@ function parseNumber(val) {
 }
 
 function normalizeKey(str) {
-  return String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  return String(str || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 }
 
 function escapeHtml(str) {
@@ -336,6 +324,7 @@ function processarArquivoPlano(file) {
         }
 
         let wo = String(r[col.wo] || '').trim();
+        if (normalizeKey(wo) === 'faturada') continue;
         if (wo === '-' || wo === '0') wo = '';
 
         const item = String(r[col.item] || '').trim();
@@ -706,6 +695,7 @@ function processAndRender() {
     return true;
   });
 
+  // 1) Calcula totais por Wo apenas para apurar o status geral da Ordem no SAP e horas pendentes
   const woSummary = new Map();
   filteredRows.forEach(row => {
     if (!row.wo) return;
@@ -781,6 +771,7 @@ function processAndRender() {
     });
   });
 
+  // 2) Gera UMA linha na tabela para cada linha programada por dia/item (sem agrupar dias)
   consolidatedOrders = [];
   let totalProgAteHoje = 0;
   let totalProgPlano = 0;
@@ -803,6 +794,7 @@ function processAndRender() {
       ? info.cadhEfetiva
       : (row.cadh > 0 ? row.cadh : (row.horas > 0 ? row.qtd / row.horas : 0));
 
+    // Horas pendentes proporcionais ao peso daquele dia dentro da Wo (para somar correto nos filtros)
     const proporcaoDia = (info && info.progTotalWo > 0) ? (row.qtd / info.progTotalWo) : 1;
     const horasPendentesDia = info ? (info.horasPendentes * proporcaoDia) : ((saldo > 0 && cadhEfetiva > 0) ? saldo / cadhEfetiva : 0);
 
@@ -864,12 +856,14 @@ function processAndRender() {
     });
   });
 
+  // Ordena cronologicamente por Data e depois por Ordem (Wo)
   consolidatedOrders.sort((a, b) =>
     a.dataIso.localeCompare(b.dataIso) ||
     a.wo.localeCompare(b.wo) ||
     a.item.localeCompare(b.item)
   );
 
+  // Soma do realizado SAP único por Wo (sem duplicar quando a Wo aparece em vários dias)
   let totalRealizadoUnico = 0;
   woComputed.forEach(info => {
     totalRealizadoUnico += info.realizado;
@@ -888,9 +882,6 @@ function processAndRender() {
   const ordensComSaldo = Array.from(woComputed.values()).filter(v => v.saldo > 0).length;
   document.getElementById('kpiHorasPendSub').textContent = `${ordensComSaldo} ordens c/ saldo`;
 
-  document.getElementById('kpiRealizado').textContent = `${totalRealizadoUnico.toLocaleString('pt-BR')} cx`;
-  const aderencia = totalProgAteHoje > 0 ? Math.round((totalRealizadoUnico / totalProgAteHoje) * 100) : 0;
-  document.getElementById('kpiAderencia').textContent = `Relação vs Prog.: ${aderencia}%`;
 
   const wosAtrasadas = new Set(consolidatedOrders.filter(o => o.status === 'atrasadas' && o.hasWo).map(o => o.wo)).size;
   const wosEncerrar = new Set(consolidatedOrders.filter(o => o.status === 'encerrar' && o.hasWo).map(o => o.wo).map(String)).size;
@@ -978,6 +969,7 @@ function renderOrderTimelineSummary(filtered) {
   titleEl.textContent = `📅 Dias Programados — ${cabecalhoAlvo}`;
   statsEl.textContent = `Total: ${totalCx.toLocaleString('pt-BR')} cx • ${Math.round(totalDz).toLocaleString('pt-BR')} dz • ${totalHoras.toFixed(2)} h${sapResumo}`;
 
+  // Agrupa os lançamentos filtrados por data para exibir os cartões de dias de forma limpa
   const byDate = new Map();
   filtered.forEach(o => {
     if (!byDate.has(o.dataIso)) {
