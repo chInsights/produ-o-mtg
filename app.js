@@ -38,7 +38,7 @@ let currentTab = 'todas';
 let activeMotivoGroupKey = null;
 
 // =========================================================================
-// 1. VALIDAÇÃO DE SENHA VIA SHA-256 PARA IMPORTAÇÃO
+// 1. VALIDAÇÃO DE SENHA VIA SHA-256 PARA IMPORTAÇÃO (CLIQUE OU DRAG & DROP)
 // =========================================================================
 async function gerarSha256Hex(texto) {
   const dados = new TextEncoder().encode(texto);
@@ -266,6 +266,10 @@ function normalizeKey(str) {
   return String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
 }
 
+function isFaturadaValue(val) {
+  return normalizeKey(val).includes('faturada');
+}
+
 function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -297,7 +301,7 @@ function processarArquivoPlano(file) {
       const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
 
       let headerIdx = matrix.findIndex(row =>
-        row.some(cell => normalizeKey(cell) === 'wo') &&
+        row.some(cell => normalizeKey(cell) === 'wo' || normalizeKey(cell) === 'ordem') &&
         row.some(cell => normalizeKey(cell) === 'item')
       );
 
@@ -311,7 +315,7 @@ function processarArquivoPlano(file) {
       const col = {
         linha: headers.findIndex(h => h === 'linha'),
         data: headers.findIndex(h => h === 'data'),
-        wo: headers.findIndex(h => h === 'wo'),
+        wo: headers.findIndex(h => h === 'wo' || h === 'ordem'),
         cadh: headers.findIndex(h => h === 'cadh' || h === 'cx/h' || h.includes('cadh') || h.includes('cadencia')),
         item: headers.findIndex(h => h === 'item'),
         obs: headers.findIndex(h => h.includes('observa')),
@@ -335,7 +339,12 @@ function processarArquivoPlano(file) {
           continue;
         }
 
-        let wo = String(r[col.wo] || '').trim();
+        const rawWoCell = col.wo >= 0 ? r[col.wo] : '';
+        if (isFaturadaValue(rawWoCell)) {
+          continue;
+        }
+
+        let wo = String(rawWoCell || '').trim();
         if (wo === '-' || wo === '0') wo = '';
 
         const item = String(r[col.item] || '').trim();
@@ -650,6 +659,9 @@ async function initCloudSync() {
           allRows = allRows.concat(chunkSnap.data().rows || []);
         }
       }
+      // Filtra "Faturada" também ao carregar dados antigos salvos na nuvem
+      allRows = allRows.filter(r => !isFaturadaValue(r && r.wo));
+
       if (allRows.length > 0 && rawPlanoRows.length === 0) {
         rawPlanoRows = allRows;
         const totalCx = rawPlanoRows.reduce((acc, r) => acc + r.qtd, 0);
@@ -701,6 +713,7 @@ function processAndRender() {
   const classFilter = document.getElementById('filterClass').value;
 
   const filteredRows = rawPlanoRows.filter(r => {
+    if (isFaturadaValue(r.wo)) return false;
     if (blocoFilter !== 'TODOS' && r.bloco !== blocoFilter) return false;
     if (classFilter !== 'TODOS' && r.classe.toUpperCase() !== classFilter) return false;
     return true;
@@ -870,11 +883,6 @@ function processAndRender() {
     a.item.localeCompare(b.item)
   );
 
-  let totalRealizadoUnico = 0;
-  woComputed.forEach(info => {
-    totalRealizadoUnico += info.realizado;
-  });
-
   document.getElementById('kpiProgTotal').textContent = `${totalProgPlano.toLocaleString('pt-BR')} cx`;
   document.getElementById('kpiProgAteHoje').textContent = `Até Data Base: ${totalProgAteHoje.toLocaleString('pt-BR')} cx`;
 
@@ -887,10 +895,6 @@ function processAndRender() {
   document.getElementById('kpiHorasPendentes').textContent = `${totalHorasPendentes.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} h`;
   const ordensComSaldo = Array.from(woComputed.values()).filter(v => v.saldo > 0).length;
   document.getElementById('kpiHorasPendSub').textContent = `${ordensComSaldo} ordens c/ saldo`;
-
-  document.getElementById('kpiRealizado').textContent = `${totalRealizadoUnico.toLocaleString('pt-BR')} cx`;
-  const aderencia = totalProgAteHoje > 0 ? Math.round((totalRealizadoUnico / totalProgAteHoje) * 100) : 0;
-  document.getElementById('kpiAderencia').textContent = `Relação vs Prog.: ${aderencia}%`;
 
   const wosAtrasadas = new Set(consolidatedOrders.filter(o => o.status === 'atrasadas' && o.hasWo).map(o => o.wo)).size;
   const wosEncerrar = new Set(consolidatedOrders.filter(o => o.status === 'encerrar' && o.hasWo).map(o => o.wo).map(String)).size;
